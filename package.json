@@ -1,0 +1,11 @@
+{
+	"name": "pi-clipdrop",
+	"version": "0.1.0",
+	"description": "Clipboard images and file drops from your Windows laptop, straight into pi sessions on remote machines over SSH.",
+	"license": "MIT",
+	"type": "module",
+	"pi": {
+		"extensions": ["./extensions/clipdrop.ts"]
+	},
+	"files": ["extensions", "helper", "README.md"]
+}

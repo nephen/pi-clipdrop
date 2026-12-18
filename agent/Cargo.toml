@@ -1,0 +1,13 @@
+[package]
+name = "clipdrop-agent"
+version = "0.1.0"
+edition = "2021"
+description = "Laptop-side agent for pi-clipdrop: serves clipboard images and files over loopback, and keeps SSH reverse tunnels to your servers."
+
+[dependencies]
+arboard = "3.4"
+png = "0.17"
+
+[profile.release]
+strip = true
+lto = true
