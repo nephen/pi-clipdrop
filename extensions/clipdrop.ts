@@ -10,7 +10,7 @@
 // Headless-remote only: it never shadows pi's native Ctrl+V on a desktop machine.
 
 import { randomBytes } from "node:crypto";
-import { existsSync, mkdirSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import { basename, join } from "node:path";
 import { createConnection } from "node:net";
 import type { ExtensionAPI } from "@earendil-works/pi-coding-agent";
@@ -23,6 +23,14 @@ const WIN_PATH = /"([A-Za-z]:\\[^"\n]+)"|'([A-Za-z]:\\[^'\n]+)'|(?<![\w:/])([A-Z
 
 const port = () => Number(process.env.PI_CLIPDROP_PORT || DEFAULT_PORT);
 const isRemoteHeadless = () => !!process.env.SSH_CONNECTION && !process.env.DISPLAY && !process.env.WAYLAND_DISPLAY && process.platform === "linux";
+/** On WSL, C:\ paths map onto /mnt/c — worth rewriting even for a local pi session there. */
+const inWsl = () => {
+	try {
+		return process.platform === "linux" && /microsoft/i.test(readFileSync("/proc/version", "utf8"));
+	} catch {
+		return false;
+	}
+};
 /** Why the last helper request failed, so the notification can say more than "could not fetch". */
 export let helperErr = "";
 
@@ -90,28 +98,49 @@ export function saveDropped(cwd: string, name: string, bytes: Buffer): string {
 const stamp = () => new Date().toISOString().slice(0, 19).replace(/[-:]/g, "").replace("T", "-");
 
 /** Replace every Windows path in the text with the remote copy, uploading each. Returns the new text and what landed. */
+/** WSL fast path: pi on the same laptop sees the Windows drive at /mnt/<x> — no tunnel needed. */
+export function wslMapped(win: string): string | undefined {
+	const m = /^([A-Za-z]):[\\/](.*)$/.exec(win);
+	if (!m) return undefined;
+	const cand = `/mnt/${m[1].toLowerCase()}/${m[2].replace(/[\\/]+/g, "/")}`;
+	return existsSync(cand) ? cand : undefined;
+}
+
 export async function uploadPaths(cwd: string, text: string): Promise<{ text: string; uploaded: string[]; missed: string[] }> {
 	let out = text;
 	const uploaded: string[] = [];
 	const missed: string[] = [];
+	let tunnel: boolean | undefined;
 	for (const m of [...text.matchAll(WIN_PATH)]) {
 		const win = m[1] || m[2] || m[3] || "";
 		if (!win) continue;
+		const quoted = m[1] !== undefined || m[2] !== undefined;
+		const wrap = (p: string) => (quoted || /[\s()]/.test(p) ? `"${p}"` : p);
+		const mapped = wslMapped(win);
+		if (mapped) {
+			out = out.replace(m[0], wrap(mapped));
+			uploaded.push(mapped);
+			continue;
+		}
+		if (tunnel === undefined) tunnel = (await helper("PING", 2000)) !== undefined;
+		if (!tunnel) {
+			missed.push(`${win} (no agent tunnel from your computer)`);
+			continue;
+		}
 		const bytes = await helper(`FILE ${win}`, 30000);
 		if (bytes === undefined || !bytes.length) {
 			missed.push(`${win} (${helperErr || "unreachable"})`);
 			continue;
 		}
 		const remote = saveDropped(cwd, basename(win.replace(/\\/g, "/")), bytes);
-		const quoted = m[1] !== undefined || m[2] !== undefined || /[\s()]/.test(remote);
-		out = out.replace(m[0], quoted ? `"${remote}"` : remote);
+		out = out.replace(m[0], wrap(remote));
 		uploaded.push(remote);
 	}
 	return { text: out, uploaded, missed };
 }
 
 export default function (pi: ExtensionAPI) {
-	if (!isRemoteHeadless()) return;
+	if (!isRemoteHeadless() && !inWsl()) return;
 
 	const fetchClipboardImage = async (ctx: { cwd: string }): Promise<string | undefined> => {
 		const img = await helper("PNG", 8000);
@@ -133,11 +162,7 @@ export default function (pi: ExtensionAPI) {
 	}
 
 	pi.on("input", async (event, ctx) => {
-		if (event.source !== "interactive" || !/\\|[A-Za-z]:\//.test(event.text) || ![...event.text.matchAll(WIN_PATH)].length) return { action: "continue" as const };
-		if ((await helper("PING", 1500)) === undefined) {
-			ctx.ui.notify("clipdrop: no agent tunnel to this machine — run clipdrop-agent on the laptop you are typing on (`/clip who` shows which machine the current tunnel serves)", "warning");
-			return { action: "continue" as const };
-		}
+		if (event.source !== "interactive" || ![...event.text.matchAll(WIN_PATH)].length) return { action: "continue" as const };
 		const { text, uploaded, missed } = await uploadPaths(ctx.cwd, event.text);
 		if (!uploaded.length) {
 			if (missed.length) ctx.ui.notify(`clipdrop: could not fetch ${missed.join(", ")}`, "warning");
