@@ -1,0 +1,75 @@
+name: release
+
+# On a v* tag, build the agent for Windows / macOS (arm64 + x86_64) / Linux and
+# attach the binaries to that tag's GitHub release (creating the release if needed).
+
+on:
+  push:
+    tags: ["v*"]
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+jobs:
+  build:
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - os: windows-latest
+            target: x86_64-pc-windows-msvc
+            suffix: windows-x86_64
+            ext: .exe
+          - os: macos-latest
+            target: aarch64-apple-darwin
+            suffix: macos-arm64
+            ext: ""
+          - os: macos-latest
+            target: x86_64-apple-darwin
+            suffix: macos-x86_64
+            ext: ""
+          - os: ubuntu-latest
+            target: x86_64-unknown-linux-gnu
+            suffix: linux-x86_64
+            ext: ""
+    runs-on: ${{ matrix.os }}
+    defaults:
+      run:
+        working-directory: agent
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: ${{ matrix.target }}
+      - uses: Swatinem/rust-cache@v2
+        with:
+          workspaces: agent
+      - run: cargo build --release --target ${{ matrix.target }}
+      - name: stage asset
+        shell: bash
+        run: |
+          name="clipdrop-agent-${{ matrix.suffix }}${{ matrix.ext }}"
+          cp "target/${{ matrix.target }}/release/clipdrop-agent${{ matrix.ext }}" "$name"
+          echo "ASSET=$name" >> "$GITHUB_ENV"
+      - uses: actions/upload-artifact@v4
+        with:
+          name: ${{ env.ASSET }}
+          path: agent/${{ env.ASSET }}
+
+  release:
+    needs: build
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          pattern: "clipdrop-agent-*"
+          merge-multiple: true
+          path: assets
+      - uses: softprops/action-gh-release@v2
+        with:
+          files: assets/clipdrop-agent-*
+          fail_on_unmatched_files: false
+          body: |
+            Windows / macOS / Linux builds of clipdrop-agent, produced by CI for this tag.
+            Windows x86_64 users can also grab the pre-release from this page. Run `clipdrop-agent add <user@host>` then `clipdrop-agent install`.
