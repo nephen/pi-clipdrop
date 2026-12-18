@@ -155,11 +155,27 @@ fn handle(mut sock: TcpStream) {
             },
             Err(_) => out.extend(format!("ERR not found: {path}\n").as_bytes()),
         }
+    } else if cmd == "WHO" {
+        write_payload(&mut out, who().as_bytes());
     } else {
         out.extend(b"ERR unknown command\n");
     }
     let _ = sock.write_all(&out);
     let _ = sock.flush();
+}
+
+/// Which machine is this agent (and therefore the tunnel) actually serving?
+fn who() -> String {
+    let host = std::env::var("COMPUTERNAME")
+        .or_else(|_| std::env::var("HOSTNAME"))
+        .unwrap_or_else(|_| {
+            Command::new("hostname")
+                .output()
+                .map(|o| String::from_utf8_lossy(&o.stdout).trim().to_string())
+                .unwrap_or_else(|_| "unknown-host".into())
+        });
+    let user = std::env::var("USERNAME").or_else(|_| std::env::var("USER")).unwrap_or_else(|_| "?".into());
+    format!("{user}@{host}")
 }
 
 fn write_payload(out: &mut Vec<u8>, bytes: &[u8]) {

@@ -64,7 +64,7 @@ test("uploadPaths rewrites quoted and bare Windows paths", async () => {
 	const { text: out, uploaded, missed } = await uploadPaths(cwd, text);
 	srv.close();
 	assert.equal(uploaded.length, 1);
-	assert.equal(missed[0], "C:\\nope.txt");
+	assert.ok(missed[0].startsWith("C:\\nope.txt"), missed[0]);
 	assert.ok(out.includes(join(cwd, ".pi-drop", "ok.bin")), out);
 	assert.ok(out.includes("C:\\nope.txt"), "missed path stays untouched");
 	assert.equal(readFileSync(uploaded[0], "utf8"), "report-bytes-日本語");

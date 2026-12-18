@@ -23,6 +23,8 @@ const WIN_PATH = /"([A-Za-z]:\\[^"\n]+)"|'([A-Za-z]:\\[^'\n]+)'|(?<![\w:/])([A-Z
 
 const port = () => Number(process.env.PI_CLIPDROP_PORT || DEFAULT_PORT);
 const isRemoteHeadless = () => !!process.env.SSH_CONNECTION && !process.env.DISPLAY && !process.env.WAYLAND_DISPLAY && process.platform === "linux";
+/** Why the last helper request failed, so the notification can say more than "could not fetch". */
+export let helperErr = "";
 
 /**
  * One request line to the laptop over the tunnel; resolves with the payload bytes, an empty Buffer
@@ -34,7 +36,9 @@ export function helper(cmd: string, timeoutMs = 10000, targetPort = port()): Pro
 		const sock = createConnection({ host: "127.0.0.1", port: targetPort });
 		let buf = Buffer.alloc(0);
 		let need: number | undefined;
+		helperErr = cmd === "PING" ? "" : helperErr;
 		const finish = (v: Buffer | undefined) => {
+			if (v === undefined && cmd !== "PING" && !helperErr) helperErr = "tunnel/agent unreachable";
 			sock.destroy();
 			resolve(v);
 		};
@@ -48,7 +52,10 @@ export function helper(cmd: string, timeoutMs = 10000, targetPort = port()): Pro
 				if (nl < 0) return;
 				const head = buf.subarray(0, nl).toString("utf8").trim();
 				buf = buf.subarray(nl + 1);
-				if (!head.startsWith("OK")) return finish(undefined);
+				if (!head.startsWith("OK")) {
+					helperErr = head.replace(/^ERR\s*/, "") || "error";
+					return finish(undefined);
+				}
 				const n = Number(head.split(" ")[1]);
 				if (!Number.isInteger(n) || n < 0 || n > MAX_BYTES) return finish(undefined);
 				need = n;
@@ -92,7 +99,7 @@ export async function uploadPaths(cwd: string, text: string): Promise<{ text: st
 		if (!win) continue;
 		const bytes = await helper(`FILE ${win}`, 30000);
 		if (bytes === undefined || !bytes.length) {
-			missed.push(win);
+			missed.push(`${win} (${helperErr || "unreachable"})`);
 			continue;
 		}
 		const remote = saveDropped(cwd, basename(win.replace(/\\/g, "/")), bytes);
@@ -127,7 +134,10 @@ export default function (pi: ExtensionAPI) {
 
 	pi.on("input", async (event, ctx) => {
 		if (event.source !== "interactive" || !/\\|[A-Za-z]:\//.test(event.text) || ![...event.text.matchAll(WIN_PATH)].length) return { action: "continue" as const };
-		if ((await helper("PING", 1500)) === undefined) return { action: "continue" as const };
+		if ((await helper("PING", 1500)) === undefined) {
+			ctx.ui.notify("clipdrop: no agent tunnel to this machine — run clipdrop-agent on the laptop you are typing on (`/clip who` shows which machine the current tunnel serves)", "warning");
+			return { action: "continue" as const };
+		}
 		const { text, uploaded, missed } = await uploadPaths(ctx.cwd, event.text);
 		if (!uploaded.length) {
 			if (missed.length) ctx.ui.notify(`clipdrop: could not fetch ${missed.join(", ")}`, "warning");
@@ -138,8 +148,12 @@ export default function (pi: ExtensionAPI) {
 	});
 
 	pi.registerCommand("clip", {
-		description: "Upload a clipboard image, or a path from your computer (`/clip E:\\x.zip`), into .pi-drop/",
+		description: "Upload a clipboard image, or a path from your computer (`/clip E:\\x.zip`), into .pi-drop/. Sub: who",
 		handler: async (args, ctx) => {
+			if (args.trim() === "who") {
+				const who = await helper("WHO", 3000);
+				return ctx.ui.notify(who ? `clipdrop tunnel serves: ${who.toString().trim()}` : `clipdrop: no agent tunnel (${helperErr || "unreachable"})`, who ? "info" : "warning");
+			}
 			if ((await helper("PING", 1500)) === undefined) return ctx.ui.notify("clipdrop: no tunnel — run helper/clipdrop-win.ps1 on your laptop and add `RemoteForward 127.0.0.1:7799 127.0.0.1:7798` to its ssh config", "warning");
 			const arg = args.trim();
 			if (!arg) {
